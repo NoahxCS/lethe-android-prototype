@@ -1,4 +1,4 @@
-# LETHE Android Prototype — single-tag, two-phone demo
+# LETHE Android Prototype — two-phone demo (single-tag & symmetric two-tag modes)
 
 > **Prototype demo only. No security claims beyond the demo.**
 > Package: `com.lethe.prototype` · Kotlin + AndroidX · minSdk 31 (Android 12) · target/compile SDK 34
@@ -7,9 +7,11 @@
 
 ## What this is, honestly
 
-Two Android phones, **exactly one physical NTAG213 tag**, no internet/cloud/server.
+Two Android phones, **one NTAG213 per physical ring** (one tag total in the single-tag demo;
+two tags in symmetric mode), no internet/cloud/server.
 
-- **Phone A (“Sender”)** owns the one physical ring: its 128-byte ring lives on the NTAG213.
+- **Phone A (“Sender”)** owns a physical ring: its 128-byte ring lives on its NTAG213
+  (the only tag in the single-tag demo).
   At ceremony start Phone A taps that tag, reads raw pages 4–35, verifies the issuer
   signature, and only then may act as sender. Absent/invalid tag ⇒ fail closed, no virtual fallback for A.
 - **Phone B (“Receiver”)** defaults to a **VIRTUAL RING (no physical tag)** in the single-tag
@@ -63,7 +65,9 @@ visually confirm the independently derived keys match. The key itself is never t
 ## Transport
 
 Receiver opens a TCP listener on its hotspot (default port **45678**); sender joins the
-hotspot and connects to the manually entered IP:port (shown on the receiver screen; no QR).
+hotspot and connects to the manually entered address — **IP only** in the IP field (no
+`:port` suffix; a pasted `IP:port` is cleaned automatically) with the port in its own
+field (shown on the receiver screen; no QR).
 Length-prefixed frames `[u32 BE len][payload]` in enforced order:
 
 1. `TAP1` — `u8 type=1 ‖ u32 jsonLen ‖ TapMessage JSON` (base64 fields mirroring repo `to_dict`)
@@ -92,8 +96,15 @@ work normally — the generated wrapper scripts/jar are committed and standard).
 
 ## Install (sideload, same APK on both phones)
 
+Easiest: download `app-debug.apk` from the GitHub release (current symmetric build:
+[v0.2-symmetric](https://github.com/NoahxCS/lethe-android-prototype/releases/tag/v0.2-symmetric),
+SHA-256 `41e4cdcb1edef3674de0d1ff5d84ace0aad65a7d83d14406de3ba7cfa677e942`) — no build needed.
+To build it yourself, follow the Build section above.
+
 1. Copy `app-debug.apk` to each phone; allow “install via unknown apps” for the file
-   browser/installer used. Or `adb install -r app-debug.apk`.
+   browser/installer used. Or `adb install -r app-debug.apk`. Installing a newer build
+   from this same debug signer over an existing install preserves each phone’s
+   identity/rings.
 2. Both phones must be Android 12 / API 31+ for this build. If a phone already has a
    differently-signed `com.lethe.prototype` build, uninstall it first (debug signing keys
    differ per machine) — do not silently swap APKs mid-demo; identities/rings are per-install.
@@ -113,19 +124,25 @@ work normally — the generated wrapper scripts/jar are committed and standard).
    data in the user area is overwritten raw — this is expected. Errors like “not NTAG213 /
    not writable / locked” are shown in plain text (see Limitations).
 2. **Either phone — verify:** *Tap tag to verify ring*, tap the tag, expect `VALID` + breakdown.
-3. **Phone B — virtual ring (single-tag demo):** set device name `officer-bravo` → *Save device name*, then
-   *Generate VIRTUAL ring (receiver)* (this selects VIRTUAL mode in Section 4). Confirm the
-   “VIRTUAL RING (no physical tag)” label, breakdown, and recipient name `officer-bravo`.
-   **Two-tag variant instead:** on Phone B use Section 1A to provision B's own tag (selects
-   PHYSICAL mode), then in Section 4 keep **PHYSICAL** selected and *Tap tag to anchor
-   receiver identity* before listening — ceremony stays blocked until that tap validates.
+3. **Phone B — receiver ring.** Set device name `officer-bravo` → *Save device name*, then pick ONE mode:
+   - **Single-tag demo (VIRTUAL, default):** *Generate VIRTUAL ring (receiver)* in Section 2
+     (this selects VIRTUAL mode in Section 4). Confirm the “VIRTUAL RING (no physical tag)”
+     label, breakdown, and recipient name `officer-bravo`. Phone B needs no tag.
+   - **Two-tag symmetric demo (PHYSICAL):** on Phone B use **Section 1A** (not Section 2) to
+     provision B's own NTAG213 with B's recovery code and identity — success auto-selects
+     PHYSICAL mode in Section 4. Then in Section 4 keep **PHYSICAL ring (tap required)**
+     selected and press *Tap tag to anchor receiver identity*; tap Tag 2 and wait for
+     “PHYSICAL ring tapped + VALID” + identity match. Starting the listening ceremony is
+     fail-closed until that tap succeeds — there is no fallback to the stored copy in
+     PHYSICAL mode. (Switch the Section 4 selector to VIRTUAL only if you intend to use the
+     software ring instead.)
 4. **Hotspot:** turn on Phone B’s hotspot. On Phone B, section 4 shows hotspot IP candidates;
    pick the hotspot address (commonly `192.168.x.x`) — on Phone A enter the **IP only** (no
    `:port` suffix; pasted `IP:port` is also cleaned) with port `45678` in its own field.
    On Phone A, join B’s hotspot Wi-Fi (accept “no internet” if prompted). Phone B: *Start listening*.
 5. **Phone A — ceremony:** *Tap tag to anchor sender identity* (must show VALID + identity match;
    otherwise the ceremony stays blocked). *Pick text file* (SAF) a small `.txt`.
-   Receiver name `officer-bravo`, receiver IP = B’s hotspot IP, port `45678`. *Start sender ceremony*.
+   Receiver name `officer-bravo`, receiver IP = B’s hotspot IP **only** (no `:port`), port `45678` in the port field. *Start sender ceremony*.
    Log shows Tap1 sent (over socket — explicitly **not** NFC), Tap2 verification PASS lines,
    derived-key fingerprint, policy signed, FILE sent.
 6. **Compare fingerprints:** sender and receiver fingerprint fields/logs must match
@@ -137,6 +154,32 @@ work normally — the generated wrapper scripts/jar are committed and standard).
    (Ciphertext remains in private storage as noise.)
 8. **Logs/screenshots:** both phones have a timestamped PASS/FAIL step log; *Export log as text*
    (SAF) or *Copy log to clipboard*. No logcat needed for screenshots.
+
+## Troubleshooting
+
+- **`could not connect to 192.168.x.x:45678:45678`** — the sender IP field contained
+  `IP:port` and the app appended the port again. Enter the **IP only** in the IP field and
+  the port, alone, in the port field. (Current builds also clean a pasted `IP:port` suffix
+  automatically and log that they did.)
+- **Still cannot connect (single port in the error)** — confirm Phone B is actively
+  *Listening*, Phone A is joined to B's hotspot (accept “no internet”), and the IP is B's
+  hotspot/gateway address (Phone A's Wi-Fi details for B's network show B as Gateway);
+  ignore B candidates from cellular/VPN interfaces in other subnets.
+- **“Tap is stale” / clock-skew warning** — enable automatic date/time on both phones and
+  restart the ceremony; Tap freshness window is 60 s.
+- **Wrong recipient / policy refused** — names must match exactly: B's saved device name,
+  A's receiver-name field, and the policy recipient are all the receiver's name
+  (demo: `officer-bravo`).
+- **Sender or PHYSICAL-mode receiver ceremony blocked at tap step** — Section 1B verification
+  does not satisfy the ceremony tap. Use Section 3 (sender) / Section 4 PHYSICAL
+  (receiver) tap buttons, hold the correct phone's own tag still, and wait for VALID +
+  identity match. In VIRTUAL receiver mode no tap is needed.
+- **“Not NTAG213 / not writable / locked”** — use a genuine NTAG213 (MIFARE ULTRALIGHT
+  tech), NFC on, thin/no case, tag flat on the NFC area. Never lock or format the tag.
+- **Install fails with a signature error** — the APK on that phone was signed by a
+  different debug key (e.g. built on another machine). Uninstall the old build first
+  (identities/rings are per-install and will be re-provisioned), then install one
+  consistent APK on both phones.
 
 ## Interop test (Python repo → Kotlin)
 
@@ -212,14 +255,14 @@ a second tag in the session that built this version.
 
 ```
 app/src/main/java/com/lethe/prototype/
-  MainActivity.kt            single-activity UI: provision/verify/virtual/sender/receiver/log/help
+  MainActivity.kt            single-activity UI: provision/verify/virtual/sender/receiver(PHYSICAL tap gate)/log/help
   crypto/Ed25519.kt          pure-Kotlin RFC 8032        crypto/X25519.kt  RFC 7748 ladder
   crypto/Hkdf.kt             RFC 5869 by hand            crypto/MiniJson.kt Python-exact JSON
   crypto/Identity.kt         Signer (software)           crypto/Issuer.kt   pinned test issuer pub
   android/IdentityStore.kt   Keystore-try + software fallback, fail-closed reload
   android/Ntag213.kt         raw pages 4-35 (+ zero 36-39), never lock/format/other pages
   android/Transport.kt       hotspot TCP length-prefixed TAP1/TAP2/FILE frames
-  core/Ring.kt               128-byte pack + provision + verify (physical/virtual kind)
+  core/Ring.kt               128-byte pack + provision + verify + ReceiverRingChooser (symmetric gate)
   core/TapMessage.kt         repo canon + JSON/base64 wire shape
   core/Handshake.kt          audit (issuer/sig/freshness/replay/trust) + Tap2 checks + derive
   core/Transfer.kt           AES-256-GCM 64 KiB frames + manifest-first open
