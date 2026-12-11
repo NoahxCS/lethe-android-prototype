@@ -53,6 +53,34 @@ class CoreTest {
         }
     }
 
+    @Test fun receiverRingChooserSymmetricFailClosed() {
+        val signer = fixedSigner(7)
+        val tapped = Ring.provision(signer, "code", testIssuerSeed(), RingKind.PHYSICAL)
+        val storedVirtual = Ring.provision(signer, "code", testIssuerSeed(), RingKind.VIRTUAL)
+        // PHYSICAL uses the freshly tapped ring (kind normalised), ignores stored virtual.
+        assertEquals(
+            tapped,
+            ReceiverRingChooser.choose(ReceiverRingMode.PHYSICAL, tapped, storedVirtual)
+        )
+        // PHYSICAL without a tap fails closed even if a virtual ring exists.
+        try {
+            ReceiverRingChooser.choose(ReceiverRingMode.PHYSICAL, null, storedVirtual)
+            fail("PHYSICAL mode without tapped ring must fail closed")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("fail-closed"))
+        }
+        // VIRTUAL uses the stored ring and ignores any tapped ring.
+        assertEquals(
+            storedVirtual,
+            ReceiverRingChooser.choose(ReceiverRingMode.VIRTUAL, tapped, storedVirtual)
+        )
+        try {
+            ReceiverRingChooser.choose(ReceiverRingMode.VIRTUAL, tapped, null)
+            fail("VIRTUAL mode without stored ring must fail")
+        } catch (e: IllegalStateException) {
+        }
+    }
+
     @Test fun issuerPubMatchesTestSeed() {
         // Pins Issuer.TEST_PUB to the debug test seed (both phones same anchor).
         val pub = Ed25519.publicFromSeed(testIssuerSeed())

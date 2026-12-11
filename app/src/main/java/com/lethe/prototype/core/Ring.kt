@@ -9,6 +9,38 @@ import java.security.SecureRandom
 /** Whether a ring lives on the physical NTAG213 or only in software. */
 enum class RingKind { PHYSICAL, VIRTUAL }
 
+/** Receiver-side ring selection (symmetric with the sender's mandatory tap). */
+enum class ReceiverRingMode { PHYSICAL, VIRTUAL }
+
+/**
+ * Chooses the receiver's ring for a ceremony, fail-closed:
+ *  - PHYSICAL mode REQUIRES a ring freshly tapped from its NTAG213 this
+ *    ceremony (a stored copy alone is not accepted), mirroring the sender.
+ *  - VIRTUAL mode uses the stored software ring and needs no tag tap.
+ */
+object ReceiverRingChooser {
+    fun choose(
+        mode: ReceiverRingMode,
+        tappedPhysical: Ring?,
+        storedVirtual: Ring?,
+    ): Ring = when (mode) {
+        ReceiverRingMode.PHYSICAL -> {
+            val t = tappedPhysical
+                ?: throw IllegalStateException(
+                    "PHYSICAL mode: no valid tapped tag ring — tap this phone's NTAG213 first (fail-closed)"
+                )
+            t.withKind(RingKind.PHYSICAL)
+        }
+        ReceiverRingMode.VIRTUAL -> {
+            val v = storedVirtual
+                ?: throw IllegalStateException(
+                    "VIRTUAL mode: no stored virtual ring — generate one in receiver setup first"
+                )
+            v.withKind(RingKind.VIRTUAL)
+        }
+    }
+}
+
 /**
  * LETHE ring pack — exactly 128 bytes, struct `>16s32s16s64s`
  * (lethe/ring.py):

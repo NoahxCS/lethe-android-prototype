@@ -12,15 +12,20 @@ Two Android phones, **exactly one physical NTAG213 tag**, no internet/cloud/serv
 - **Phone A (“Sender”)** owns the one physical ring: its 128-byte ring lives on the NTAG213.
   At ceremony start Phone A taps that tag, reads raw pages 4–35, verifies the issuer
   signature, and only then may act as sender. Absent/invalid tag ⇒ fail closed, no virtual fallback for A.
-- **Phone B (“Receiver”)** has a **VIRTUAL RING (no physical tag)** — the same 128-byte pack,
-  generated and stored in software, labelled virtual in the UI everywhere it appears.
-- **The tag carries ONLY Phone A's 128-byte ring.** It never carries Tap1, Tap2, or file data:
-  Tap messages are ~430–494 bytes and do not fit a 144-byte NTAG213. Phone NFC has no
-  Beam/phone-to-phone data mode and this app does not attempt it or HCE.
-  The honest demo line, also shown in-app: *the tap anchors A's identity; the hotspot
+- **Phone B (“Receiver”)** defaults to a **VIRTUAL RING (no physical tag)** in the single-tag
+  demo — the same 128-byte pack, generated and stored in software, labelled virtual in the UI.
+  With a second tag, Phone B instead uses **PHYSICAL mode**: provision via Section 1A on B,
+  select PHYSICAL in Section 4, and tap B's tag at ceremony start — fail-closed, symmetric
+  with the sender (the freshly tapped ring is authoritative for Tap2).
+- **Each tag carries ONLY its owner's 128-byte ring** (one tag = Phone A's in the single-tag
+  demo). It never carries Tap1, Tap2, or file data: Tap messages are ~430–494 bytes and do
+  not fit a 144-byte NTAG213. Phone NFC has no Beam/phone-to-phone data mode and this app
+  does not attempt it or HCE.
+  The honest demo line, also shown in-app: *a tap anchors that phone's identity; the hotspot
   socket carries signed trust messages (Tap1/Tap2) and ciphertext; the session key is never sent.*
-- Physical/virtual is a property of a ring record (`RingKind`), not hard-coded per role:
-  if a second tag is procured later, Phone B provisions a physical ring with the same flow.
+- Physical/virtual is a property of a ring record (`RingKind` + receiver mode selector),
+  not hard-coded per role: either phone can provision a physical ring (Section 1A) and the
+  receiver chooses PHYSICAL (tapped tag required) or VIRTUAL (software) in Section 4.
 
 ## Crypto (repo-compatible, mapped to reference modules)
 
@@ -92,7 +97,7 @@ work normally — the generated wrapper scripts/jar are committed and standard).
 2. Both phones must be Android 12 / API 31+ for this build. If a phone already has a
    differently-signed `com.lethe.prototype` build, uninstall it first (debug signing keys
    differ per machine) — do not silently swap APKs mid-demo; identities/rings are per-install.
-3. Phone A needs NFC (tag tap). Phone B does not need the tag for its virtual ring.
+3. Phone A needs NFC (tag tap). Phone B needs NFC only in PHYSICAL receiver mode (second tag); its default virtual ring needs no tag.
    Keep both phones’ clocks accurate (Tap freshness window is 60 s).
 
 ## Two-phone demo script
@@ -108,12 +113,16 @@ work normally — the generated wrapper scripts/jar are committed and standard).
    data in the user area is overwritten raw — this is expected. Errors like “not NTAG213 /
    not writable / locked” are shown in plain text (see Limitations).
 2. **Either phone — verify:** *Tap tag to verify ring*, tap the tag, expect `VALID` + breakdown.
-3. **Phone B — virtual ring:** set device name `officer-bravo` → *Save device name*, then
-   *Generate VIRTUAL ring (Phone B)*. Confirm the “VIRTUAL RING (no physical tag)” label,
-   breakdown, and that the recipient name shown is `officer-bravo`.
+3. **Phone B — virtual ring (single-tag demo):** set device name `officer-bravo` → *Save device name*, then
+   *Generate VIRTUAL ring (receiver)* (this selects VIRTUAL mode in Section 4). Confirm the
+   “VIRTUAL RING (no physical tag)” label, breakdown, and recipient name `officer-bravo`.
+   **Two-tag variant instead:** on Phone B use Section 1A to provision B's own tag (selects
+   PHYSICAL mode), then in Section 4 keep **PHYSICAL** selected and *Tap tag to anchor
+   receiver identity* before listening — ceremony stays blocked until that tap validates.
 4. **Hotspot:** turn on Phone B’s hotspot. On Phone B, section 4 shows hotspot IP candidates;
-   pick the hotspot address (commonly `192.168.x.x`) with port `45678`. On Phone A, join B’s
-   hotspot Wi-Fi (accept “no internet” if prompted). Phone B: *Start listening*.
+   pick the hotspot address (commonly `192.168.x.x`) — on Phone A enter the **IP only** (no
+   `:port` suffix; pasted `IP:port` is also cleaned) with port `45678` in its own field.
+   On Phone A, join B’s hotspot Wi-Fi (accept “no internet” if prompted). Phone B: *Start listening*.
 5. **Phone A — ceremony:** *Tap tag to anchor sender identity* (must show VALID + identity match;
    otherwise the ceremony stays blocked). *Pick text file* (SAF) a small `.txt`.
    Receiver name `officer-bravo`, receiver IP = B’s hotspot IP, port `45678`. *Start sender ceremony*.
@@ -157,7 +166,7 @@ reproduces both canon byte strings exactly.
 .\gradlew.bat testDebugUnitTest
 ```
 
-39 JVM unit tests: HKDF RFC 5869 cases 1-3; Ed25519 RFC 8032 vectors + tamper rejection;
+40 JVM unit tests: HKDF RFC 5869 cases 1-3; Ed25519 RFC 8032 vectors + tamper rejection;
 X25519 RFC 7748 DH + single vector + all-zero/low-order peer rejection; ring pack/unpack
 round-trip + tampered owner/pub/recovery/signature rejection; Tap canon (exact Python JSON)
 sign/verify/JSON round-trip incl. Tap2 response; transfer multi-chunk/empty round-trip +
@@ -165,26 +174,29 @@ manifest-before-decrypt + tag failure rejects whole file; policy seal/verify/rou
 tampered/wrong-recipient/expired/integrity rejection; KeySlot first-view/second-view-destroyed
 (exact denied line, persisted slot deleted)/expiry/persist-load; handshake end-to-end key match,
 replay/stale/clock-skew, wrong session/challenge, tampered Tap1/answer, rogue-issuer ring;
-NTAG213 page layout (pages 4-35, zero 36-39 constants); transport frame round-trips + bad length + IP-field cleaning (pasted `IP:port` accepted);
+NTAG213 page layout (pages 4-35, zero 36-39 constants); receiver ring chooser (PHYSICAL requires tapped ring, VIRTUAL uses stored — symmetric fail-closed); transport frame round-trips + bad length + IP-field cleaning (pasted `IP:port` accepted);
 Python interop key+chunk and Python Tap/Policy vectors.
 
-## Single-tag limitation (why the asymmetry is forced)
+## Tag-size limitation (why taps anchor identity only)
 
 NTAG213 user memory is 144 bytes (pages 4–39). The ring pack needs 128 bytes (pages 4–35),
 leaving 16 bytes. A Tap message alone is ~430–494 bytes and a file is larger — neither can
 ever live on this tag, and phone-to-phone NFC data mode does not exist on Android phones
-(no Android Beam). Hence: tag = A's identity anchor only; signed trust messages and
+(no Android Beam). Hence: a tag = its owner's identity anchor only; signed trust messages and
 ciphertext ride the hotspot socket; the session key is derived on both phones and never sent.
 `Ntag213.kt` hard-codes the guard rails: reads/writes only inside pages 4–39, writes only
 4–39 (ring 4–35, zeroed 36–39), never pages 0–3/40+, never locks, never formats, raw pages
 only (no NDEF). The receiving phone's virtual ring is the deliberate prototype substitute
-until a second tag exists.
+in the single-tag demo; with a second tag the receiver uses symmetric PHYSICAL mode
+(Section 1A provisioning on B + Section 4 tap gate). Note the symmetric PHYSICAL receiver
+tap is implemented and unit-tested at the chooser level, but was not hardware-tested with
+a second tag in the session that built this version.
 
 ## What was NOT implemented
 
 - NDEF ring (raw pages only, by design), Android Beam / phone-to-phone NFC data, HCE.
 - Wi-Fi Direct (hotspot TCP only), QR pairing for IP:port (manual entry only).
-- Second physical tag ceremony (provisioning flow supports it; only one tag exists here).
+- Hardware-tested second-tag run (symmetric PHYSICAL receiver mode is implemented; only one tag was available during development).
 - Production key protection: no StrongBox/biometric gating, no production issuer/HSM.
   Identity uses AndroidKeyStore **where supported and self-validated**, else a clearly
   labelled software seed (demo only). The test issuer private key exists only in this
@@ -214,7 +226,7 @@ app/src/main/java/com/lethe/prototype/
   core/Policy.kt             PCCP seal/verify/enforce
   core/KeySlot.kt            one-view slot + cryptographic erasure (exact denied line)
 app/src/debug/.../TestIssuerPriv.kt    TEST issuer seed (debug only)   src/release/... = null stub
-app/src/test/...                       39 JVM tests + interop fixtures (src/test/resources)
+app/src/test/...                       40 JVM tests + interop fixtures (src/test/resources)
 tools/make_interop_vector.py           Python repo key/frame fixture generator
 tools/make_python_vectors.py           Python repo Tap/Policy canon fixture generator
 ```

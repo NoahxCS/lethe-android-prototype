@@ -18,6 +18,8 @@ import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
@@ -41,16 +43,18 @@ import java.util.Locale
 /**
  * LETHE Android prototype — single activity, sections for every demo step.
  *
- * Honest demo line (also in the in-app help below): the physical tap only
- * anchors Phone A's identity by reading its 128-byte ring from the NTAG213
- * at ceremony start. Tap1/Tap2/file NEVER cross NFC — they are ~430-494 byte
- * signed messages and ciphertext over the local hotspot socket. The tag
- * carries ONLY Phone A's ring; it never carries Tap1, Tap2 or file data.
- * The session key is derived independently on both phones and never sent.
+ * Honest demo line (also in the in-app help below): a physical tap only
+ * anchors that phone's identity by reading its 128-byte ring from its
+ * NTAG213 at ceremony start — symmetrically for sender (always physical)
+ * and for a receiver in PHYSICAL mode. Tap1/Tap2/file NEVER cross NFC —
+ * they are ~430-494 byte signed messages and ciphertext over the local
+ * hotspot socket. A tag carries ONLY its owner's ring, never Tap1, Tap2
+ * or file data. The session key is derived independently on both phones
+ * and never sent.
  */
 class MainActivity : ComponentActivity() {
 
-    private enum class NfcAction { PROVISION_WRITE, VERIFY_READ, SENDER_TAP }
+    private enum class NfcAction { PROVISION_WRITE, VERIFY_READ, SENDER_TAP, RECEIVER_TAP }
 
     // ------------------------------------------------------------- UI fields
     private lateinit var logView: TextView
@@ -69,6 +73,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var senderStatus: TextView
     private lateinit var senderFingerprint: TextView
     private lateinit var receiverPortInput: EditText
+    private lateinit var receiverTapStatus: TextView
+    private lateinit var physicalModeRadio: RadioButton
+    private lateinit var virtualModeRadio: RadioButton
     private lateinit var receiverIpStatus: TextView
     private lateinit var receiverStatus: TextView
     private lateinit var receiverFingerprint: TextView
@@ -83,6 +90,7 @@ class MainActivity : ComponentActivity() {
     private var identity: IdentityStore.Loaded? = null
     private var identityError: String? = null
     private var tappedSenderRing: Ring? = null
+    private var tappedReceiverRing: Ring? = null
     private var pendingProvisionRing: Ring? = null
     @Volatile private var pendingAction: NfcAction? = null
 
@@ -286,11 +294,11 @@ class MainActivity : ComponentActivity() {
         root.addView(banner)
 
         root.addView(label("LETHE Android Prototype", 24f, bold = true))
-        root.addView(label("com.lethe.prototype  •  ONE physical tag (NTAG213) on Phone A only", 12f))
+        root.addView(label("com.lethe.prototype  •  NTAG213 per physical ring (one tag in the single-tag demo; two tags symmetric)", 12f))
         root.addView(
             label(
-                "Honest demo line: the tap anchors Phone A's identity (reads A's 128-byte ring from the tag). " +
-                    "Tap1/Tap2/file never cross NFC — the tag carries ONLY A's ring (Tap messages ~430–494 bytes do not fit an NTAG213). " +
+                "Honest demo line: a tap anchors that phone's identity (reads its 128-byte ring from its tag; sender always, receiver in PHYSICAL mode). " +
+                    "Tap1/Tap2/file never cross NFC — a tag carries ONLY its owner's ring (Tap messages ~430–494 bytes do not fit an NTAG213). " +
                     "Signed trust messages + ciphertext travel over the local hotspot socket. The session key is never sent.",
                 13f
             )
@@ -321,12 +329,13 @@ class MainActivity : ComponentActivity() {
             recreate()
         })
 
-        // ------------------------------------------------ provisioning Phone A
-        root.addView(sectionTitle("1A. Provision — Phone A physical ring (NTAG213)"))
+        // ------------------------------------------------ provisioning (either phone)
+        root.addView(sectionTitle("1A. Provision — physical ring, either phone (NTAG213)"))
         root.addView(
             label(
-                "Sets/confirms the recovery code, generates the 128-byte ring for this identity, " +
-                    "then tap the NTAG213 to write RAW pages 4–35 (pages 36–39 zeroed). Never locks/formats; pages 0–3 and 40+ untouched; raw only, no NDEF.",
+                "Use on Phone A for the sender ring and on Phone B for the receiver ring when a second tag is used. " +
+                    "Sets/confirms the recovery code, generates the 128-byte ring for THIS phone's identity, " +
+                    "then tap this phone's NTAG213 to write RAW pages 4–35 (pages 36–39 zeroed). Never locks/formats; pages 0–3 and 40+ untouched; raw only, no NDEF.",
                 13f
             )
         )
@@ -346,16 +355,17 @@ class MainActivity : ComponentActivity() {
         verifyStatus = label("No verification yet.")
         root.addView(verifyStatus)
 
-        // ------------------------------------------------ receiver setup Phone B
-        root.addView(sectionTitle("2. Receiver setup — Phone B VIRTUAL ring"))
+        // ------------------------------------------------ receiver setup virtual option
+        root.addView(sectionTitle("2. Receiver setup — VIRTUAL ring option"))
         root.addView(
             label(
-                "VIRTUAL RING (no physical tag): Phone B's 128-byte ring is generated and stored in software. " +
-                    "B does not need the tag. The same flow provisions a physical ring if a second tag is procured later.",
+                "VIRTUAL RING (no physical tag): the receiver's 128-byte ring is generated and stored in software. " +
+                    "Generating it selects VIRTUAL mode in Section 4. For a second physical tag instead, use Section 1A " +
+                    "on this phone and select PHYSICAL mode in Section 4 — symmetric with the sender.",
                 13f, bold = true
             )
         )
-        root.addView(button("Generate VIRTUAL ring (Phone B)") { startProvisionVirtual() })
+        root.addView(button("Generate VIRTUAL ring (receiver)") { startProvisionVirtual() })
         virtualStatus = label("No virtual ring yet.")
         root.addView(virtualStatus)
 
@@ -390,14 +400,44 @@ class MainActivity : ComponentActivity() {
         root.addView(senderFingerprint)
 
         // ------------------------------------------------ ceremony receiver
-        root.addView(sectionTitle("4. Ceremony — Receiver (Phone B, virtual ring)"))
+        root.addView(sectionTitle("4. Ceremony — Receiver (Phone B)"))
         root.addView(
             label(
-                "Receiver starts a TCP listener. Join Phone B's hotspot from Phone A, then enter B's IP:port on A. " +
-                    "B receives Tap1, returns Tap2, derives the same key (compare fingerprints), then receives FILE.",
+                "Receiver starts a TCP listener. Join Phone B's hotspot from Phone A, then enter B's IP only + port on A. " +
+                    "B receives Tap1, returns Tap2, derives the same key (compare fingerprints), then receives FILE. " +
+                    "PHYSICAL mode is symmetric with the sender: tap this phone's tag first, fail-closed without a valid tap. " +
+                    "VIRTUAL mode needs no tag.",
                 13f
             )
         )
+        root.addView(label("Receiver ring mode:", 13f, bold = true))
+        physicalModeRadio = RadioButton(this).apply { text = "PHYSICAL ring (tap required)"; textSize = 14f }
+        virtualModeRadio = RadioButton(this).apply { text = "VIRTUAL ring (no physical tag)"; textSize = 14f }
+        physicalModeRadio.id = View.generateViewId()
+        virtualModeRadio.id = View.generateViewId()
+        val receiverModeGroup = RadioGroup(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(physicalModeRadio)
+            addView(virtualModeRadio)
+        }
+        val initialMode = initialReceiverMode()
+        receiverModeGroup.check(
+            if (initialMode == ReceiverRingMode.PHYSICAL) physicalModeRadio.id else virtualModeRadio.id
+        )
+        receiverModeGroup.setOnCheckedChangeListener { _, checkedId ->
+            val m = if (checkedId == physicalModeRadio.id) ReceiverRingMode.PHYSICAL else ReceiverRingMode.VIRTUAL
+            prefs.edit().putString("receiver_ring_mode", m.name).apply()
+            if (::receiverTapStatus.isInitialized) {
+                receiverTapStatus.text = receiverTapHint(m)
+            }
+            log("Receiver ring mode: $m")
+        }
+        root.addView(receiverModeGroup)
+        root.addView(button("Tap tag to anchor receiver identity (PHYSICAL mode)") {
+            startNfcTap(NfcAction.RECEIVER_TAP, "Receiver: tap this phone's tag now")
+        })
+        receiverTapStatus = label(receiverTapHint(initialMode))
+        root.addView(receiverTapStatus)
         receiverIpStatus = label("Hotspot IP candidates: …")
         root.addView(receiverIpStatus)
         root.addView(label("Listen port:", 13f))
@@ -442,13 +482,13 @@ class MainActivity : ComponentActivity() {
         root.addView(sectionTitle("Help — limitations (honest)"))
         root.addView(
             label(
-                "• Exactly ONE physical NTAG213 (144 B user memory, pages 4–39). It carries ONLY Phone A's 128-byte ring, raw pages 4–35. It never carries Tap1, Tap2, or file data (those need the hotspot socket; a Tap alone is ~430–494 B).\n" +
-                    "• Phone NFC has no Beam/phone-to-phone data mode; HCE is not attempted. The tap is Phone A reading its own ring at ceremony start.\n" +
-                    "• Phone B's ring here is VIRTUAL (software, labelled). A second tag later uses the same provisioning flow (physical/virtual is a ring property).\n" +
+                "• Each physical NTAG213 (144 B user memory, pages 4–39) carries ONLY its owner's 128-byte ring, raw pages 4–35 (one tag = Phone A in the single-tag demo). It never carries Tap1, Tap2, or file data (those need the hotspot socket; a Tap alone is ~430–494 B).\n" +
+                    "• Phone NFC has no Beam/phone-to-phone data mode; HCE is not attempted. A tap is a phone reading its OWN ring at ceremony start (sender always; receiver in PHYSICAL mode).\n" +
+                    "• Receiver ring mode is selectable in Section 4: VIRTUAL (software, labelled, no tag — the single-tag demo) or PHYSICAL (symmetric fail-closed tap with a second tag provisioned via Section 1A on Phone B).\n" +
                     "• No internet/cloud/server. Local hotspot TCP only; manual IP:port entry.\n" +
                     "• TEST KEYS — PROTOTYPE ONLY debug build: the throwaway test issuer signs rings. Not production-safe.\n" +
                     "• Shown plaintext lives only in-app memory, never written to shared storage. Ciphertext may remain in private storage as noise after the key is destroyed.\n" +
-                    "Demo: provision A tag → verify → B virtual ring → B hotspot on → B listen → A tap tag, pick file, connect → fingerprints match → B view once → B try view again = denied.",
+                    "Demo (single tag): provision A tag → verify → B virtual ring + VIRTUAL mode → B hotspot on → B listen → A tap tag, pick file, connect → fingerprints match → B view once → B try view again = denied. Two-tag variant: also provision B tag via 1A, select PHYSICAL on B, B taps its tag before listening.",
                 13f
             )
         )
@@ -507,6 +547,41 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) { null }
     }
 
+    private fun initialReceiverMode(): ReceiverRingMode {
+        val saved = prefs.getString("receiver_ring_mode", null)
+        if (saved != null) {
+            return try { ReceiverRingMode.valueOf(saved) } catch (_: Exception) { ReceiverRingMode.VIRTUAL }
+        }
+        // No explicit choice yet: physical if this phone already provisioned
+        // a tag ring (second-tag case), otherwise the single-tag virtual default.
+        return if (loadRingPref("physical_ring") != null) ReceiverRingMode.PHYSICAL else ReceiverRingMode.VIRTUAL
+    }
+
+    private fun currentReceiverMode(): ReceiverRingMode {
+        if (::physicalModeRadio.isInitialized && ::virtualModeRadio.isInitialized) {
+            return if (physicalModeRadio.isChecked) ReceiverRingMode.PHYSICAL else ReceiverRingMode.VIRTUAL
+        }
+        return initialReceiverMode()
+    }
+
+    private fun receiverTapHint(mode: ReceiverRingMode): String = when (mode) {
+        ReceiverRingMode.PHYSICAL ->
+            if (tappedReceiverRing != null) "PHYSICAL ring tapped + VALID (receiver tap satisfied)"
+            else "Physical ring: NOT TAPPED (PHYSICAL-mode ceremony blocked until you tap this phone's tag above)"
+        ReceiverRingMode.VIRTUAL -> "VIRTUAL mode: no tag tap needed (stored software ring will be used)"
+    }
+
+    private fun persistReceiverMode(mode: ReceiverRingMode) {
+        prefs.edit().putString("receiver_ring_mode", mode.name).apply()
+        if (::physicalModeRadio.isInitialized && ::virtualModeRadio.isInitialized) {
+            if (mode == ReceiverRingMode.PHYSICAL) physicalModeRadio.isChecked = true
+            else virtualModeRadio.isChecked = true
+        }
+        if (::receiverTapStatus.isInitialized) {
+            receiverTapStatus.text = receiverTapHint(mode)
+        }
+    }
+
     private fun refreshStoredRingLabels() {
         val phys = loadRingPref("physical_ring")
         val virt = loadRingPref("virtual_ring")
@@ -549,6 +624,7 @@ class MainActivity : ComponentActivity() {
         if (!checkNfcAvailable(prompt)) {
             if (action == NfcAction.VERIFY_READ) verifyStatus.text = "FAIL: NFC not available/enabled (see log)."
             if (action == NfcAction.SENDER_TAP) senderRingStatus.text = "FAIL: NFC not available/enabled (see log). Ceremony blocked."
+            if (action == NfcAction.RECEIVER_TAP) receiverTapStatus.text = "FAIL: NFC not available/enabled (see log). PHYSICAL-mode ceremony blocked."
             return
         }
         pendingAction = action
@@ -556,6 +632,7 @@ class MainActivity : ComponentActivity() {
             NfcAction.PROVISION_WRITE -> provisionStatus
             NfcAction.VERIFY_READ -> verifyStatus
             NfcAction.SENDER_TAP -> senderRingStatus
+            NfcAction.RECEIVER_TAP -> receiverTapStatus
         }
         where.text = prompt
         log(prompt)
@@ -577,6 +654,7 @@ class MainActivity : ComponentActivity() {
                         val stored = back.withKind(RingKind.PHYSICAL)
                         saveRingPref("physical_ring", stored)
                         ui {
+                            persistReceiverMode(ReceiverRingMode.PHYSICAL)
                             provisionStatus.text = "Provisioned + read-back verified:\n" + ringBreakdown(stored)
                             refreshStoredRingLabels()
                             // refresh overwrites provisionStatus via stored label; set again:
@@ -618,6 +696,31 @@ class MainActivity : ComponentActivity() {
                         logFail("sender physical tap", why)
                     }
                 }
+                NfcAction.RECEIVER_TAP -> {
+                    // Symmetric with SENDER_TAP: the ring tapped at receiver
+                    // ceremony start is authoritative for Tap2 in PHYSICAL mode.
+                    val ul = Ntag213.connect(tag)
+                    val ring: Ring
+                    try { ring = Ntag213.readRing(ul) } finally { try { ul.close() } catch (_: Exception) {} }
+                    val valid = ring.verify()
+                    val signer = identity?.signer
+                    val match = signer != null && ring.devicePub.contentEquals(signer.publicKey)
+                    if (valid && match) {
+                        tappedReceiverRing = ring.withKind(RingKind.PHYSICAL)
+                        ui { receiverTapStatus.text = "PHYSICAL ring tapped + VALID:\n" + ringBreakdown(ring) }
+                        logPass("receiver physical tap", "ring read raw from tag, issuer VALID")
+                        logPass("receiver ring matches identity", "device_pub == this phone's Ed25519 public key")
+                    } else {
+                        tappedReceiverRing = null
+                        val why = when {
+                            !valid -> "issuer signature INVALID (tag absent/invalid/different issuer — fail closed in PHYSICAL mode)"
+                            signer == null -> "no identity loaded"
+                            else -> "ring device_pub does not match this phone identity (fail closed)"
+                        }
+                        ui { receiverTapStatus.text = "FAIL (fail-closed): $why\n" + ringBreakdown(ring) }
+                        logFail("receiver physical tap", why)
+                    }
+                }
             }
         } catch (e: Exception) {
             val msg = e.message ?: e.toString()
@@ -629,6 +732,10 @@ class MainActivity : ComponentActivity() {
                     NfcAction.SENDER_TAP -> {
                         tappedSenderRing = null
                         senderRingStatus.text = "FAIL (fail-closed): $msg"
+                    }
+                    NfcAction.RECEIVER_TAP -> {
+                        tappedReceiverRing = null
+                        receiverTapStatus.text = "FAIL (fail-closed): $msg"
                     }
                 }
             }
@@ -686,6 +793,7 @@ class MainActivity : ComponentActivity() {
         }
         val ring = Ring.provision(signer, recovery, seed, RingKind.VIRTUAL)
         saveRingPref("virtual_ring", ring)
+        persistReceiverMode(ReceiverRingMode.VIRTUAL)
         prefs.edit().putString("device_name", deviceName()).apply()
         virtualStatus.text = "VIRTUAL RING (no physical tag)\n" + ringBreakdown(ring) +
             "\nDevice name (policy recipient): ${deviceName()}"
@@ -693,11 +801,14 @@ class MainActivity : ComponentActivity() {
         log("Receiver device name: ${deviceName()}")
     }
 
-    private fun ownRingForReceiver(): Ring? {
-        // Physical/virtual is a ring property: prefer a stored physical ring
-        // if a second tag was provisioned on this phone, else the virtual ring.
-        return loadRingPref("physical_ring")?.withKind(RingKind.PHYSICAL)
-            ?: loadRingPref("virtual_ring")?.withKind(RingKind.VIRTUAL)
+    /**
+     * Resolve the receiver ring for this ceremony (symmetric fail-closed):
+     * PHYSICAL mode requires the ring freshly tapped in Section 4 above;
+     * VIRTUAL mode uses the stored software ring. See ReceiverRingChooser.
+     */
+    private fun ownRingForReceiver(mode: ReceiverRingMode): Ring {
+        val storedVirtual = loadRingPref("virtual_ring")?.withKind(RingKind.VIRTUAL)
+        return ReceiverRingChooser.choose(mode, tappedReceiverRing, storedVirtual)
     }
 
     // ------------------------------------------------------------- sender ceremony
@@ -869,16 +980,33 @@ class MainActivity : ComponentActivity() {
             ui { receiverStatus.text = "FAIL: no identity — see log." }
             return
         }
-        val ownRing = ownRingForReceiver()
-        if (ownRing == null) {
-            receiverStatus.text = "FAIL: no ring on this phone — do section 2 (VIRTUAL ring) first."
-            logFail("receiver ceremony start", "no stored ring")
+        val mode = currentReceiverMode()
+        prefs.edit().putString("receiver_ring_mode", mode.name).apply()
+        val ownRing: Ring = try {
+            ownRingForReceiver(mode)
+        } catch (e: IllegalStateException) {
+            val hint = if (mode == ReceiverRingMode.PHYSICAL)
+                "FAIL (fail-closed): tap this phone's physical tag first (Section 4 button above), or switch to VIRTUAL mode."
+            else
+                "FAIL: no virtual ring on this phone — generate one in Section 2 first."
+            receiverStatus.text = hint
+            logFail("receiver ceremony start", e.message ?: "no ring")
             return
         }
         if (!ownRing.verify()) {
-            receiverStatus.text = "FAIL: stored ring issuer INVALID — re-provision (section 2) or verify tag."
-            logFail("receiver ceremony start", "stored ring invalid")
+            receiverStatus.text = "FAIL: receiver ring issuer INVALID — re-provision it."
+            logFail("receiver ceremony start", "ring invalid")
+            if (mode == ReceiverRingMode.PHYSICAL) tappedReceiverRing = null
             return
+        }
+        if (mode == ReceiverRingMode.PHYSICAL && !ownRing.devicePub.contentEquals(signer.publicKey)) {
+            receiverStatus.text = "FAIL (fail-closed): tapped ring does not match this identity."
+            logFail("receiver ceremony start", "ring/identity mismatch")
+            tappedReceiverRing = null
+            return
+        }
+        if (mode == ReceiverRingMode.PHYSICAL) {
+            logPass("receiver physical tap satisfied", "tapped tag ring is authoritative for Tap2 (symmetric with sender)")
         }
         val port = receiverPortInput.text.toString().trim().toIntOrNull()
         if (port == null || port !in 1..65535) {
@@ -892,7 +1020,7 @@ class MainActivity : ComponentActivity() {
         receiverStopRequested = false
         receiverStartBtn.isEnabled = false
         updateReceiverIpLabel()
-        val ringLabel = if (ownRing.kind == RingKind.PHYSICAL) "PHYSICAL" else "VIRTUAL RING (no physical tag)"
+        val ringLabel = if (mode == ReceiverRingMode.PHYSICAL) "PHYSICAL (tapped tag ring)" else "VIRTUAL RING (no physical tag)"
         receiverStatus.text = "Listening on port $port ($ringLabel). Turn on this hotspot, join from Phone A…"
         logPass("receiver listening", "port=$port ring=$ringLabel device=$myName")
 
