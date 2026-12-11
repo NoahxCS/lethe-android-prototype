@@ -1,0 +1,220 @@
+# LETHE Android Prototype — single-tag, two-phone demo
+
+> **Prototype demo only. No security claims beyond the demo.**
+> Package: `com.lethe.prototype` · Kotlin + AndroidX · minSdk 31 (Android 12) · target/compile SDK 34
+> Same debug APK runs on both phones. Reference repo (read as spec, **not modified**):
+> `The-Peacemaker/Project_LETHE` / fork `NoahxCS/Project_LETHE_T0`.
+
+## What this is, honestly
+
+Two Android phones, **exactly one physical NTAG213 tag**, no internet/cloud/server.
+
+- **Phone A (“Sender”)** owns the one physical ring: its 128-byte ring lives on the NTAG213.
+  At ceremony start Phone A taps that tag, reads raw pages 4–35, verifies the issuer
+  signature, and only then may act as sender. Absent/invalid tag ⇒ fail closed, no virtual fallback for A.
+- **Phone B (“Receiver”)** has a **VIRTUAL RING (no physical tag)** — the same 128-byte pack,
+  generated and stored in software, labelled virtual in the UI everywhere it appears.
+- **The tag carries ONLY Phone A's 128-byte ring.** It never carries Tap1, Tap2, or file data:
+  Tap messages are ~430–494 bytes and do not fit a 144-byte NTAG213. Phone NFC has no
+  Beam/phone-to-phone data mode and this app does not attempt it or HCE.
+  The honest demo line, also shown in-app: *the tap anchors A's identity; the hotspot
+  socket carries signed trust messages (Tap1/Tap2) and ciphertext; the session key is never sent.*
+- Physical/virtual is a property of a ring record (`RingKind`), not hard-coded per role:
+  if a second tag is procured later, Phone B provisions a physical ring with the same flow.
+
+## Crypto (repo-compatible, mapped to reference modules)
+
+| Reference | Android implementation |
+|---|---|
+| `lethe/identity.py` Ed25519 | `crypto/Identity.kt` (`Signer`): tries AndroidKeyStore Ed25519 (API 33+, self-validated by sign+verify round-trip) and falls back to a pure-Kotlin Ed25519 seed in app-private storage with a visible **“software key, demo only”** warning. Only the 32-byte public key leaves the device. |
+| `lethe/ring.py` 128 B `>16s32s16s64s` | `core/Ring.kt`: `owner_id(16 random) ‖ device_pub(32) ‖ recovery_hash(16) ‖ issuer_signature(64)`; `recovery_hash = SHA256(recovery_code_utf8)[:16]`; issuer signs `owner‖pub‖recovery_hash`. |
+| `lethe/tap.py` `TapMessage.canon()` | `core/TapMessage.kt`: `tag ‖ sender_id ‖ ring.pack ‖ eph_pub ‖ nonce ‖ challenge ‖ json.dumps(meta, sort_keys=True)` (Python default separators `", "`, `": "`, keys `receiver, sender, session, trust_score, ts`, `trust_score` rendered `1.0`) `[‖ response]`. |
+| `lethe/handshake.py` | `core/Handshake.kt`: issuer seal + tap signature + 60 s freshness (stale ⇒ clock-skew warning) + replay nonce memory (128) + trust gate 0.7 (admission only); Tap2 checks session/addressee/challenge, answer verifies against receiver ring `device_pub`. |
+| `lethe/keys.py` | `crypto/X25519.kt` (RFC 7748; rejects non-32-byte/all-zero peers and all-zero shared secrets, incl. low-order points) → `crypto/Hkdf.kt` HKDF-SHA256 by hand (RFC 5869), salt = session-id bytes, info = ASCII `LETHE:AES256-GCM:v1`, 32-byte AES key. |
+| `lethe/transfer.py` | `core/Transfer.kt`: AES-256-GCM, one session key, 64 KiB chunks, frame `nonce(12 random) ‖ length(4 BE) ‖ ciphertext+tag(16)`; SHA-256 manifest over ciphertext checked **before** decrypt; any chunk tag failure rejects the whole file. |
+| `lethe/policy.py` PCCP | `core/Policy.kt`: repo JSON `{filename, policy{max_views=1, expires_at=null, recipient, destruction="cryptographic_erasure", note}, sender_pub, integrity_hash="sha256:<hex ct>", signature="ed25519:<hex>"}` signed over repo canon (sorted keys, separators `(",", ":")`). Receiver re-verifies signature, `recipient == receiver device name`, expiry, integrity, and that `sender_pub` equals the Tap1 ring pubkey. |
+| `lethe/erasure.py` | `core/KeySlot.kt`: first view returns the key and consumes it; any later view attempt zeroizes the key bytes, overwrites+deletes the persisted slot, and shows exactly `Access denied. Cryptographic key has been destroyed.` Ciphertext may remain in private storage as noise; plaintext is shown only in-app from memory, never written to shared storage. |
+
+Both sides show the session-key fingerprint (first 6 key bytes, hex) so the demo can
+visually confirm the independently derived keys match. The key itself is never transmitted.
+
+### Test issuer — TEST KEYS — PROTOTYPE ONLY
+
+- Pinned issuer **public** key (both phones, embedded): `6651e8ab41efabd436693457c08334e4cb0caa4b216ba5dc36c7bd6336c899a5`
+  (hex). It is the public half of a throwaway keypair whose seed is
+  `SHA256("LETHE test issuer prototype only - do not use in production")`.
+- The matching private seed is embedded **only in the debug source set**
+  (`app/src/debug/java/com/lethe/prototype/crypto/TestIssuerPriv.kt`); release builds compile a
+  null stub (`src/release/...`) and cannot provision. A permanent red
+  **“TEST KEYS — PROTOTYPE ONLY”** banner is shown in-app in this build.
+  This key is **not production-safe**. Both phones must run the same build/issuer.pub;
+  a ring that fails verification is reported as possibly signed by a different issuer.
+- Note on the reference repo’s fresh-clone self-test (committed `issuer.pub` without
+  `issuer.key`): that workaround (delete `lethe/issuer.pub` before first run / run twice)
+  belongs to the Python reference and was **not** “fixed” — the reference repo is untouched.
+  The Python fixture generators here avoid the reference issuer files entirely
+  (see Interop below).
+
+## Transport
+
+Receiver opens a TCP listener on its hotspot (default port **45678**); sender joins the
+hotspot and connects to the manually entered IP:port (shown on the receiver screen; no QR).
+Length-prefixed frames `[u32 BE len][payload]` in enforced order:
+
+1. `TAP1` — `u8 type=1 ‖ u32 jsonLen ‖ TapMessage JSON` (base64 fields mirroring repo `to_dict`)
+2. `TAP2` — same shape, `type=2`
+3. `FILE` — `type=3 ‖ u32 envLen ‖ envelope JSON ‖ u32 manifestHexLen ‖ manifest hex ‖ ciphertext`
+
+Out-of-order or cross-session frames abort the ceremony. Max frame 16 MiB (prototype).
+
+## Build
+
+Requirements: JDK 17+, Android SDK platform 34 + build-tools 34 (minSdk 31 phones need Android 12+).
+Point the SDK at the build with `ANDROID_HOME`/`ANDROID_SDK_ROOT` or a `local.properties`
+containing `sdk.dir=<path>` (not committed).
+
+```powershell
+cd lethe-android-prototype
+.\gradlew.bat assembleDebug
+.\gradlew.bat testDebugUnitTest
+# APK: app\build\outputs\apk\debug\app-debug.apk
+```
+
+On POSIX use `./gradlew assembleDebug`. `gradle/wrapper/gradle-wrapper.properties` pins
+Gradle 8.9 with a 120 s network timeout and `validateDistributionUrl=false` (this dev
+machine's Java HTTPS HEAD request to services.gradle.org timed out; downloads themselves
+work normally — the generated wrapper scripts/jar are committed and standard).
+
+## Install (sideload, same APK on both phones)
+
+1. Copy `app-debug.apk` to each phone; allow “install via unknown apps” for the file
+   browser/installer used. Or `adb install -r app-debug.apk`.
+2. Both phones must be Android 12 / API 31+ for this build. If a phone already has a
+   differently-signed `com.lethe.prototype` build, uninstall it first (debug signing keys
+   differ per machine) — do not silently swap APKs mid-demo; identities/rings are per-install.
+3. Phone A needs NFC (tag tap). Phone B does not need the tag for its virtual ring.
+   Keep both phones’ clocks accurate (Tap freshness window is 60 s).
+
+## Two-phone demo script
+
+0. **Both phones:** install APK, open app. Confirm the red TEST KEYS banner. Section 0 shows
+   this phone’s Ed25519 public key and key storage (Keystore or “software key, demo only” warning).
+1. **Phone A — provision physical ring:** set device name `officer-alpha` → *Save device name*.
+   Set/confirm a recovery code (section 1A; demo default `lethe-demo-recovery-change-me` is
+   prefilled — type your own demo code), tap *Provision physical ring → then tap tag*, then tap
+   the NTAG213 to the phone NFC area and hold still. The app writes **raw pages 4–35**, zeroes
+   **pages 36–39**, reads back and verifies, and shows owner_id / device_pub (short) /
+   recovery_hash / issuer VALID. The tag was never locked/formatted; any pre-existing NDEF test
+   data in the user area is overwritten raw — this is expected. Errors like “not NTAG213 /
+   not writable / locked” are shown in plain text (see Limitations).
+2. **Either phone — verify:** *Tap tag to verify ring*, tap the tag, expect `VALID` + breakdown.
+3. **Phone B — virtual ring:** set device name `officer-bravo` → *Save device name*, then
+   *Generate VIRTUAL ring (Phone B)*. Confirm the “VIRTUAL RING (no physical tag)” label,
+   breakdown, and that the recipient name shown is `officer-bravo`.
+4. **Hotspot:** turn on Phone B’s hotspot. On Phone B, section 4 shows hotspot IP candidates;
+   pick the hotspot address (commonly `192.168.x.x`) with port `45678`. On Phone A, join B’s
+   hotspot Wi-Fi (accept “no internet” if prompted). Phone B: *Start listening*.
+5. **Phone A — ceremony:** *Tap tag to anchor sender identity* (must show VALID + identity match;
+   otherwise the ceremony stays blocked). *Pick text file* (SAF) a small `.txt`.
+   Receiver name `officer-bravo`, receiver IP = B’s hotspot IP, port `45678`. *Start sender ceremony*.
+   Log shows Tap1 sent (over socket — explicitly **not** NFC), Tap2 verification PASS lines,
+   derived-key fingerprint, policy signed, FILE sent.
+6. **Compare fingerprints:** sender and receiver fingerprint fields/logs must match
+   (first 6 bytes of the key, 12 hex chars). They derived the same key independently; it was never sent.
+7. **Phone B — one view:** after “File received & verified”, press *View file once (View 1)*.
+   The text is displayed in-app once. Then press *Try view again*: the key slot destroys the
+   key and the screen shows exactly:
+   `Access denied. Cryptographic key has been destroyed.`
+   (Ciphertext remains in private storage as noise.)
+8. **Logs/screenshots:** both phones have a timestamped PASS/FAIL step log; *Export log as text*
+   (SAF) or *Copy log to clipboard*. No logcat needed for screenshots.
+
+## Interop test (Python repo → Kotlin)
+
+Fixture `app/src/test/resources/interop_vector.json` was generated with the **reference repo**
+(`lethe/keys.py` `shared_x25519`/`derive_aes_keys` + `lethe/transfer.py` `Transfer.seal`),
+fixed test-only ephemeral secrets, session id `00112233445566778899aabbccddeeff`:
+
+- shared secret: `921b7b0b4871d18d00ec6efd45835d3a5cfd1860891f3e74a5ecffc87ec78152`
+- AES-256 key (repo HKDF): `75b17f910d0022b2e1d018b35b215666cbf11bd031f7aac1fb461ecd76a897f6`
+- frame SHA-256: `91182d7058354b3a6dcac11adf847b7f56e139723e9a7867dcabd8c26dddea0d`
+
+Exact command used (Windows, from `lethe-android-prototype/`, reference cloned beside it):
+
+```powershell
+python tools/make_interop_vector.py --repo ..\reference-T0
+```
+
+`HandshakeAndInteropTest.pythonInteropVectorDerivesSameKeyAndDecrypts` proves Kotlin derives
+the identical key from both sides and decrypts the Python AES-GCM frame.
+A second fixture, `python_vectors.json` (`python tools/make_python_vectors.py --repo ..\reference-T0`),
+contains repo-signed TapMessage + PCCP envelope canons; Kotlin verifies both signatures and
+reproduces both canon byte strings exactly.
+
+## Tests
+
+```powershell
+.\gradlew.bat testDebugUnitTest
+```
+
+39 JVM unit tests: HKDF RFC 5869 cases 1-3; Ed25519 RFC 8032 vectors + tamper rejection;
+X25519 RFC 7748 DH + single vector + all-zero/low-order peer rejection; ring pack/unpack
+round-trip + tampered owner/pub/recovery/signature rejection; Tap canon (exact Python JSON)
+sign/verify/JSON round-trip incl. Tap2 response; transfer multi-chunk/empty round-trip +
+manifest-before-decrypt + tag failure rejects whole file; policy seal/verify/round-trip +
+tampered/wrong-recipient/expired/integrity rejection; KeySlot first-view/second-view-destroyed
+(exact denied line, persisted slot deleted)/expiry/persist-load; handshake end-to-end key match,
+replay/stale/clock-skew, wrong session/challenge, tampered Tap1/answer, rogue-issuer ring;
+NTAG213 page layout (pages 4-35, zero 36-39 constants); transport frame round-trips + bad length + IP-field cleaning (pasted `IP:port` accepted);
+Python interop key+chunk and Python Tap/Policy vectors.
+
+## Single-tag limitation (why the asymmetry is forced)
+
+NTAG213 user memory is 144 bytes (pages 4–39). The ring pack needs 128 bytes (pages 4–35),
+leaving 16 bytes. A Tap message alone is ~430–494 bytes and a file is larger — neither can
+ever live on this tag, and phone-to-phone NFC data mode does not exist on Android phones
+(no Android Beam). Hence: tag = A's identity anchor only; signed trust messages and
+ciphertext ride the hotspot socket; the session key is derived on both phones and never sent.
+`Ntag213.kt` hard-codes the guard rails: reads/writes only inside pages 4–39, writes only
+4–39 (ring 4–35, zeroed 36–39), never pages 0–3/40+, never locks, never formats, raw pages
+only (no NDEF). The receiving phone's virtual ring is the deliberate prototype substitute
+until a second tag exists.
+
+## What was NOT implemented
+
+- NDEF ring (raw pages only, by design), Android Beam / phone-to-phone NFC data, HCE.
+- Wi-Fi Direct (hotspot TCP only), QR pairing for IP:port (manual entry only).
+- Second physical tag ceremony (provisioning flow supports it; only one tag exists here).
+- Production key protection: no StrongBox/biometric gating, no production issuer/HSM.
+  Identity uses AndroidKeyStore **where supported and self-validated**, else a clearly
+  labelled software seed (demo only). The test issuer private key exists only in this
+  debug build’s debug source set.
+- Streaming/large files (files are held in memory; 16 MiB frame cap; text-file demo),
+  background/foreground-service listening, multi-file sessions, per-chunk ratchet (repo also
+  designs but does not enable it), account/cloud sync of any kind.
+- Pure-Kotlin BigInteger Ed25519/X25519 are used for cross-version determinism
+  (platform Ed25519/X25519 availability varies across API 31+ devices); they are slower
+  than native code — expect brief pauses during verification on slower phones.
+
+## File map
+
+```
+app/src/main/java/com/lethe/prototype/
+  MainActivity.kt            single-activity UI: provision/verify/virtual/sender/receiver/log/help
+  crypto/Ed25519.kt          pure-Kotlin RFC 8032        crypto/X25519.kt  RFC 7748 ladder
+  crypto/Hkdf.kt             RFC 5869 by hand            crypto/MiniJson.kt Python-exact JSON
+  crypto/Identity.kt         Signer (software)           crypto/Issuer.kt   pinned test issuer pub
+  android/IdentityStore.kt   Keystore-try + software fallback, fail-closed reload
+  android/Ntag213.kt         raw pages 4-35 (+ zero 36-39), never lock/format/other pages
+  android/Transport.kt       hotspot TCP length-prefixed TAP1/TAP2/FILE frames
+  core/Ring.kt               128-byte pack + provision + verify (physical/virtual kind)
+  core/TapMessage.kt         repo canon + JSON/base64 wire shape
+  core/Handshake.kt          audit (issuer/sig/freshness/replay/trust) + Tap2 checks + derive
+  core/Transfer.kt           AES-256-GCM 64 KiB frames + manifest-first open
+  core/Policy.kt             PCCP seal/verify/enforce
+  core/KeySlot.kt            one-view slot + cryptographic erasure (exact denied line)
+app/src/debug/.../TestIssuerPriv.kt    TEST issuer seed (debug only)   src/release/... = null stub
+app/src/test/...                       39 JVM tests + interop fixtures (src/test/resources)
+tools/make_interop_vector.py           Python repo key/frame fixture generator
+tools/make_python_vectors.py           Python repo Tap/Policy canon fixture generator
+```

@@ -1,0 +1,13 @@
+{
+  "description": "Fixed Python interop fixture: repo lethe.keys.derive_aes_keys + lethe.transfer.Transfer.seal. Test-only secrets.",
+  "sender_eph_priv_hex": "2032c37af11d3e4b268424b77ee3c8a69e9cbfab3e5f5447d0f6442368f72165",
+  "receiver_eph_priv_hex": "4af054065a754fa40ed0e53b42d8cd9fc9ba13d0087b5fedc6e2a173c62e9ce7",
+  "sender_eph_pub_hex": "79bab79038451fdfdf1e3ea00e6baf5d52e2a630cc099fbc353e21fd02b5586c",
+  "receiver_eph_pub_hex": "24a1ea9c4e3f6c8523cc08f995199545fe4db375a2979764dd3a68cd34ab020d",
+  "shared_secret_hex": "921b7b0b4871d18d00ec6efd45835d3a5cfd1860891f3e74a5ecffc87ec78152",
+  "session_id_hex": "00112233445566778899aabbccddeeff",
+  "aes_key_hex": "75b17f910d0022b2e1d018b35b215666cbf11bd031f7aac1fb461ecd76a897f6",
+  "plaintext_hex": "4c4554484520696e7465726f7020706c61696e746578743a206465726976656420696e646570656e64656e746c792c206e65766572207472616e736d69747465642e0a",
+  "frame_hex": "1f96695345a5fec21fbf6b980000005363c4d72e5baf4bc91e4233ee28c8386aae565ea8da7e286f0eae1d6b7b256e647a8215636ae49478a3fda68c3206c757f8f03e88ceb5e3fabdccb214cc3803e853a6237447c7cb218f8056a191b390a5a16073",
+  "manifest_sha256_hex": "91182d7058354b3a6dcac11adf847b7f56e139723e9a7867dcabd8c26dddea0d"
+}
